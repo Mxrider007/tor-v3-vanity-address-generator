@@ -1,0 +1,12 @@
+# Text files have LF line endings in the repository and in every checkout,
+# including on Windows, where Git's core.autocrlf would otherwise convert them:
+# the CUDA kernel, its PTX and the WGSL shader are embedded in the programs with
+# include_str!, and the release scripts run under Git Bash there.
+* text=auto eol=lf
+
+# cmd.exe needs CRLF line endings in batch files.
+*.bat text eol=crlf
+
+*.png binary
+*.ico binary
+*.icns binary
