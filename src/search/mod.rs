@@ -509,7 +509,7 @@ impl Shared {
     /// Reserve one of the remaining slots for pattern `i`.
     fn claim(&self, i: usize) -> bool {
         self.claimed[i]
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < self.target).then_some(n + 1)
             })
             .is_ok()
