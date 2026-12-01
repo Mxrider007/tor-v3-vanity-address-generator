@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-01
 
 First public release: a complete rewrite focused on speed, safety and ease of
 use. The project is now called **Tor V3 Vanity Address Generator** (previously
