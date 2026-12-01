@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -89,6 +90,20 @@ fn hit_list_is_decoded() {
     words[0] = 5000;
     let (hits, total) = parse_hits(&words);
     assert_eq!((hits.len(), total), (MAX_HITS, 5000));
+}
+
+/// Makes the tests that use wgpu take turns. In the Vulkan loader of Ubuntu
+/// 26.04 (1.4.341), listing the GPUs of a new instance unloads the drivers
+/// that found none and frees the loader's records of them while another
+/// thread may be reading those records to find its own device: in
+/// vkGetDeviceProcAddr while it opens a device, or in
+/// vkSetDebugUtilsObjectNameEXT, which wgpu calls for every label in debug
+/// builds. That crashed the GPU tests with SIGSEGV now and then. Fixed in
+/// Vulkan-Loader 1.4.345.
+fn gpu_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    // A test that failed while holding the lock must not fail the others.
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A wgpu device (a real GPU, or Mesa's lavapipe software GPU).
@@ -185,18 +200,21 @@ fn check_hit_overflow_is_reported(gpu: &dyn Device, threads: u32) {
 #[test]
 #[ignore = "needs a GPU or lavapipe; run with `cargo test -- --ignored`"]
 fn kernel_matches_cpu_walker() {
+    let _gpu = gpu_lock();
     check_kernel_matches_cpu_walker(|threads, filters| Box::new(test_gpu(threads, filters)));
 }
 
 #[test]
 #[ignore = "needs a GPU or lavapipe; run with `cargo test -- --ignored`"]
 fn self_test_detects_wrong_results() {
+    let _gpu = gpu_lock();
     check_self_test_detects_wrong_results(&test_gpu(SELF_TEST_THREADS, 1));
 }
 
 #[test]
 #[ignore = "needs a GPU or lavapipe; run with `cargo test -- --ignored`"]
 fn hit_overflow_is_reported() {
+    let _gpu = gpu_lock();
     check_hit_overflow_is_reported(&test_gpu(64, 1), 64);
 }
 
@@ -321,6 +339,9 @@ mod cuda_kernel {
 #[test]
 #[ignore = "needs a GPU or lavapipe; run with `TORV3_VANITY_SOFTWARE_GPU=1 cargo test -- --ignored`"]
 fn gpu_only_search_finds_keys() {
+    // Held for the whole test, so also while the search's GPU thread uses
+    // the device.
+    let _gpu = gpu_lock();
     let dir = std::env::temp_dir().join(format!("torv3-vanity-gpu-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let matcher = Matcher::new(

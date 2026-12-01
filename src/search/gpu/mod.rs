@@ -462,7 +462,9 @@ trait Device {
 fn parse_hits(words: &[u32]) -> (Vec<Hit>, u32) {
     let total = words[0];
     let hits = words[1..]
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .take((total as usize).min(MAX_HITS))
         .map(|w| Hit {
             thread: w[0],

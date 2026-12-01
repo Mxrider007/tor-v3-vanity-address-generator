@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -192,19 +193,75 @@ fn next_important(search: &Search, timeout: Duration) -> Option<Event> {
     None
 }
 
+/// Replace the output folder of a running search with a regular file, so that
+/// saving keys fails from then on.
+///
+/// Saving a key creates a missing output folder again (see
+/// `write_hidden_service_dir`), so a worker that finds a key meanwhile writes
+/// into the folder, or puts it back if it is already gone. Removing it can
+/// then fail with `DirectoryNotEmpty` (or a sharing violation on Windows), and
+/// creating the file can find a folder at `path`: `IsADirectory` on Unix,
+/// `PermissionDenied` ("Access is denied") on Windows, which also reports a
+/// folder that is still being deleted that way. Try again until the file is
+/// in place.
+fn replace_with_file(path: &Path) {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => std::fs::write(path, b"not a directory"),
+        };
+        let Err(error) = result else { return };
+        let transient = matches!(
+            error.kind(),
+            ErrorKind::DirectoryNotEmpty | ErrorKind::IsADirectory
+        ) || (cfg!(windows)
+            && (error.kind() == ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)));
+        assert!(
+            transient && Instant::now() < deadline,
+            "could not replace {} with a file: {error}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Start a search for one `abcd` address and replace its output folder with a
+/// file right after the start-up check. Returns the search and its warning
+/// that the key it found could not be saved.
+///
+/// The workers are already searching while the folder is replaced, so one
+/// that finds a key early can save it before the folder is gone; then no save
+/// fails. Start over when that happens.
+fn start_with_failing_save(dir: &TempDir) -> (Search, String) {
+    for _ in 0..10 {
+        let search = Search::start(config(&["abcd"], false, &[], 1, dir)).unwrap();
+        replace_with_file(&dir.0);
+        match next_important(&search, Duration::from_secs(120)) {
+            Some(Event::Warning(warning)) => return (search, warning),
+            Some(Event::Found(_)) => {
+                // That search is complete. Once it has finished, remove the
+                // file; the next start creates the folder again.
+                assert_eq!(
+                    next_important(&search, Duration::from_secs(10)),
+                    Some(Event::Finished)
+                );
+                std::fs::remove_file(&dir.0).unwrap();
+            }
+            other => panic!("expected a warning that the key was not saved, got {other:?}"),
+        }
+    }
+    panic!("a key was saved before the output folder could be replaced, 10 times in a row");
+}
+
 #[test]
 fn failed_save_keeps_the_key_and_retries() {
     let dir = TempDir::new("retry");
-    let search = Search::start(config(&["abcd"], false, &[], 1, &dir)).unwrap();
     // Break the output folder right after the start-up check.
-    std::fs::remove_dir_all(&dir.0).unwrap();
-    std::fs::write(&dir.0, b"not a directory").unwrap();
-
-    let warning = next_important(&search, Duration::from_secs(120));
-    assert!(
-        matches!(&warning, Some(Event::Warning(m)) if m.contains("Retrying")),
-        "{warning:?}"
-    );
+    let (search, warning) = start_with_failing_save(&dir);
+    assert!(warning.contains("Retrying"), "{warning}");
     // Nothing else happens while the problem lasts: no related keys, no
     // second warning.
     assert_eq!(next_important(&search, Duration::from_secs(1)), None);
@@ -231,13 +288,7 @@ fn failed_save_keeps_the_key_and_retries() {
 #[test]
 fn stopping_while_a_save_fails_is_an_error() {
     let dir = TempDir::new("lost");
-    let search = Search::start(config(&["abcd"], false, &[], 1, &dir)).unwrap();
-    std::fs::remove_dir_all(&dir.0).unwrap();
-    std::fs::write(&dir.0, b"not a directory").unwrap();
-    assert!(matches!(
-        next_important(&search, Duration::from_secs(120)),
-        Some(Event::Warning(_))
-    ));
+    let (search, _) = start_with_failing_save(&dir);
     search.stop();
     assert!(matches!(
         next_important(&search, Duration::from_secs(10)),
