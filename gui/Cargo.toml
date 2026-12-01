@@ -22,7 +22,7 @@ cuda = ["gpu", "torv3-vanity/cuda"]
 torv3-vanity = { path = "..", default-features = false }
 eframe = { version = "0.37", features = ["persistence", "glow"] }
 serde = { version = "1", features = ["derive"] }
-rfd = "0.17"
+rfd = "0.18"
 directories = "6"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 
